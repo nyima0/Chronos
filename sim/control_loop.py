@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-OpenChronos-BCI (Revision 11) — Closed-Loop TDM + Adaptive PID Simulation.
+Chronos — Closed-Loop TDM + Adaptive PID Simulation.
 
 Simulates a 1:1 real-time-stepped sleep session (200 ms TDM frames):
   1. Synthetic cortical/EOG/EMG biopotentials (Delta, Theta, Alpha/Beta, Gamma)
@@ -9,7 +9,7 @@ Simulates a 1:1 real-time-stepped sleep session (200 ms TDM frames):
   4. Finite State Machine:
        Wake -> N1/N2 -> REM_Baseline -> Lucid_REM_Active -> Recovery_Cooling -> Decompression_Wake
   5. Adaptive PID controller holding the brain inside the narrow Lucid REM window
-     while respecting FDA acoustic ceilings (I_SPTA <= 720 mW/cm², I_SPPA <= 190 W/cm², MI < 1.9)
+     while respecting FDA acoustic ceilings (I_SPTA <= 720 mW/cm^2, I_SPPA <= 190 W/cm^2, MI < 1.9)
      and phase-gated craniocerebral cooling (-1.0 to -1.5 °C strictly in Recovery_Cooling).
 
 RESEARCH BLUEPRINT ONLY — NOT FOR CLINICAL OR HUMAN USE.
@@ -21,6 +21,7 @@ import argparse
 from dataclasses import dataclass
 from enum import Enum
 import math
+from pathlib import Path
 import numpy as np
 
 
@@ -47,7 +48,7 @@ class TDMConfig:
 @dataclass(frozen=True)
 class FDALimits:
     max_ispta_mw_cm2: float = 720.0   # FDA ceiling: 720 mW/cm^2
-    nominal_ispta_cap: float = 450.0  # OpenChronos nominal operational cap
+    nominal_ispta_cap: float = 450.0  # Nominal operational cap
     max_isppa_w_cm2: float = 190.0    # FDA ceiling: 190 W/cm^2
     max_mi: float = 1.90              # FDA ceiling: MI < 1.9
     freq_mhz: float = 0.50            # 0.5 MHz carrier
@@ -63,16 +64,15 @@ class SyntheticBrainModel:
 
     def __init__(self, rng: np.random.Generator) -> None:
         self.rng = rng
-        # Normalized endogenous band drives [0..1.5]
         self.delta = 0.20
         self.theta = 0.25
-        self.alpha_beta = 0.75   # Arousal / wakefulness marker
-        self.gamma = 0.20        # 40 Hz metacognitive / dlPFC marker
-        self.emg_uv = 12.0       # Submental EMG RMS (drops < 4 uV in REM)
-        self.eog_rate = 0.0      # Rapid eye movements per minute
-        self.cort_temp_c = 36.5  # Baseline cortical surface temp
-        self.lucid_fatigue = 0.0 # Accumulates during sustained Lucid_REM_Active
-        self.skull_atten = 0.78  # Post-calibration effective transmission
+        self.alpha_beta = 0.75
+        self.gamma = 0.20
+        self.emg_uv = 12.0
+        self.eog_rate = 0.0
+        self.cort_temp_c = 36.5
+        self.lucid_fatigue = 0.0
+        self.skull_atten = 0.78
 
     def step(
         self,
@@ -82,8 +82,6 @@ class SyntheticBrainModel:
         cooling_on: bool,
         wake_cue: bool,
     ) -> dict[str, float]:
-        # Natural sleep architecture envelope over ~45-60 min session
-        # 0-4 min: Wake -> 4-14 min: N1/N2 -> 14-36 min: REM -> 36-45 min: Wake
         if t_s < 240.0:
             stage_target = "WAKE"
         elif t_s < 840.0:
@@ -96,23 +94,19 @@ class SyntheticBrainModel:
         if stage_target == "WAKE":
             t_delta, t_theta, t_ab, t_gamma, t_emg, t_eog = 0.18, 0.25, 0.80, 0.30, 11.0, 0.5
         elif stage_target == "N1_N2":
-            # Includes deeper slow-wave excursion mid-N2
             sw = 0.30 if 480.0 < t_s < 720.0 else 0.0
             t_delta, t_theta, t_ab, t_gamma, t_emg, t_eog = 0.65 + sw, 0.40, 0.22, 0.12, 5.0, 0.2
-        else:  # REM
-            # Endogenous lucidity drifts and decays without LIFU
+        else:
             t_delta, t_theta, t_ab, t_gamma, t_emg, t_eog = 0.28, 0.78, 0.25, 0.22, 2.2, 6.5
 
-        # LIFU effect on dlPFC: boosts 40 Hz gamma & mild arousal risk if over-driven
         effective_lifu = lifu_u * self.skull_atten
         gamma_boost = 0.72 * effective_lifu * (1.0 - 0.35 * self.lucid_fatigue)
         arousal_push = 0.52 * (effective_lifu ** 1.6)
 
-        # Cooling slows synaptic gamma slightly if misapplied, aids fatigue recovery
         temp_delta = self.cort_temp_c - 36.5
         synaptic_factor = max(0.75, 1.0 + 0.08 * temp_delta)
 
-        tau = 6.0  # Physiological time constant (s)
+        tau = 6.0
         alpha_f = dt / (tau + dt)
         noise = lambda s: float(self.rng.normal(0.0, s))
 
@@ -131,7 +125,6 @@ class SyntheticBrainModel:
         self.emg_uv = float(np.clip(self.emg_uv + alpha_f * (t_emg - self.emg_uv) + noise(0.25), 1.0, 25.0))
         self.eog_rate = float(np.clip(self.eog_rate + alpha_f * (t_eog - self.eog_rate) + noise(0.30), 0.0, 15.0))
 
-        # Fatigue dynamics
         if lifu_u > 0.05:
             self.lucid_fatigue = min(1.0, self.lucid_fatigue + dt / 900.0)
         elif cooling_on:
@@ -139,7 +132,6 @@ class SyntheticBrainModel:
         else:
             self.lucid_fatigue = max(0.0, self.lucid_fatigue - dt / 450.0)
 
-        # Thermal dynamics: Peltier cooling (-1.3 °C target) + minor LIFU heating
         target_temp = 35.15 if cooling_on else 36.50 + 0.35 * effective_lifu
         self.cort_temp_c += (dt / 45.0) * (target_temp - self.cort_temp_c) + noise(0.005)
 
@@ -154,10 +146,6 @@ class SyntheticBrainModel:
         }
 
     def sample_tdm_eeg_window(self, t_s: float, tdm: TDMConfig, bands: dict[str, float]) -> np.ndarray:
-        """
-        Synthesize 140 ms (140 samples @ 1000 Hz) of clean single-channel frontal EEG (F3)
-        recorded strictly during TDM Window A (LIFU HV rail OFF).
-        """
         t = t_s + np.arange(int(tdm.acq_s * tdm.fs_hz)) / tdm.fs_hz
         sig = (
             35.0 * bands["delta"] * np.sin(2.0 * np.pi * 2.0 * t)
@@ -189,10 +177,8 @@ class AdaptivePID:
         arousal_penalty = 1.8 * max(0.0, arousal - self.safe_arousal)
         error = (self.target_lucidity - lucidity) - arousal_penalty
 
-        # Gain scheduling: double damping when approaching arousal threshold
         kp = self.kp_base * (2.0 if (arousal > self.safe_arousal and error < 0) else 1.0)
 
-        # Anti-windup freeze during EMG artifact or high arousal
         if emg_uv < 10.0 and arousal <= self.safe_arousal:
             self.integral = float(np.clip(self.integral + error * dt, -1.5, 1.5))
 
@@ -204,18 +190,11 @@ class AdaptivePID:
 
 
 def compute_fda_metrics(u: float, tdm: TDMConfig, limits: FDALimits) -> tuple[float, float, float]:
-    """
-    Map normalized PID command u in [0, 1] to physical acoustic outputs:
-      - I_SPPA (W/cm^2)
-      - I_SPTA (mW/cm^2)
-      - Mechanical Index (MI)
-    """
-    net_duty = (tdm.lifu_burst_s * tdm.lifu_burst_duty) / tdm.frame_s  # 10% net TDM duty
-    # Max operational pressure at u=1.0: 0.58 MPa -> MI = 0.58 / sqrt(0.5) = 0.82
+    net_duty = (tdm.lifu_burst_s * tdm.lifu_burst_duty) / tdm.frame_s
     p_neg_mpa = 0.58 * math.sqrt(max(0.0, u))
     mi = p_neg_mpa / math.sqrt(limits.freq_mhz)
     isppa_w_cm2 = 34.0 * u
-    ispta_mw_cm2 = isppa_w_cm2 * 1000.0 * net_duty * 0.13  # scaled to <= 442 mW/cm^2 nominal
+    ispta_mw_cm2 = isppa_w_cm2 * 1000.0 * net_duty * 0.13
     return ispta_mw_cm2, isppa_w_cm2, mi
 
 
@@ -236,12 +215,11 @@ def run_simulation(minutes: float = 45.0, seed: int = 11, make_plot: bool = Fals
     lockout_s = 0.0
     u = 0.0
 
-    # Telemetry history for summary & optional plot
     hist_t, hist_lucid, hist_arousal, hist_u, hist_temp, hist_state = [], [], [], [], [], []
     last_log_min = -1.0
 
     print("=" * 88)
-    print("OpenChronos-BCI (Rev 11) | Closed-Loop TDM + Adaptive PID Simulation (1:1 Time)")
+    print("Chronos | Closed-Loop TDM + Adaptive PID Simulation (1:1 Time)")
     print(f"TDM Frame: {tdm.frame_s*1000:.0f} ms (ACQ {tdm.acq_s*1000:.0f} ms | "
           f"GUARD {tdm.guard_s*1000:.0f} ms | LIFU {tdm.lifu_burst_s*1000:.0f} ms | DECAY {tdm.decay_s*1000:.0f} ms)")
     print(f"FDA Ceilings: I_SPTA <= {limits.max_ispta_mw_cm2:.0f} mW/cm2 | "
@@ -254,18 +232,14 @@ def run_simulation(minutes: float = 45.0, seed: int = 11, make_plot: bool = Fals
         wake_cue = t_min >= (minutes - 5.0)
         cooling_on = state == SleepState.RECOVERY_COOLING
 
-        # 1. Advance synthetic neurophysiology
         bands = brain.step(t_s, dt, u, cooling_on, wake_cue)
 
-        # 2. Sample clean 140 ms TDM Window A EEG (LIFU HV rail is OFF)
         eeg_win = brain.sample_tdm_eeg_window(t_s, tdm, bands)
-        # Extract 40 Hz gamma RMS as sanity check from TDM window
         fft_freqs = np.fft.rfftfreq(len(eeg_win), d=1.0 / tdm.fs_hz)
         fft_mag = np.abs(np.fft.rfft(eeg_win)) / len(eeg_win)
         gamma_mask = (fft_freqs >= 35.0) & (fft_freqs <= 45.0)
         _measured_gamma_uv = float(np.sqrt(np.sum(fft_mag[gamma_mask] ** 2)))
 
-        # 3. Compute closed-loop indices
         theta_delta_ratio = bands["theta"] / (bands["delta"] + 0.05)
         lucidity = 0.65 * bands["gamma"] + 0.35 * math.tanh(theta_delta_ratio / 2.5)
         arousal = bands["alpha_beta"]
@@ -273,7 +247,6 @@ def run_simulation(minutes: float = 45.0, seed: int = 11, make_plot: bool = Fals
         if lockout_s > 0.0:
             lockout_s = max(0.0, lockout_s - dt)
 
-        # 4. Finite State Machine
         prev_state = state
         if wake_cue and state in (SleepState.REM_BASELINE, SleepState.LUCID_REM_ACTIVE, SleepState.RECOVERY_COOLING):
             state = SleepState.DECOMPRESSION_WAKE
@@ -296,12 +269,10 @@ def run_simulation(minutes: float = 45.0, seed: int = 11, make_plot: bool = Fals
                 pid.reset()
         elif state == SleepState.LUCID_REM_ACTIVE:
             lucid_block_s += dt
-            # Arousal guard
             if arousal > 0.72 or bands["emg_uv"] > 7.5:
                 state = SleepState.REM_BASELINE
                 lockout_s = 120.0
                 rem_stable_s = 0.0
-            # Enter Recovery_Cooling after 10 min lucid block or high fatigue
             elif lucid_block_s >= 600.0 or brain.lucid_fatigue > 0.62:
                 state = SleepState.RECOVERY_COOLING
                 cooling_s = 0.0
@@ -318,7 +289,6 @@ def run_simulation(minutes: float = 45.0, seed: int = 11, make_plot: bool = Fals
             print(f"[{t_min:5.2f} min] STATE TRANSITION: {prev_state.value} -> {state.value} "
                   f"(L={lucidity:.2f}, A={arousal:.2f}, T={bands['temp_c']:.2f}C)")
 
-        # 5. Adaptive PID + FDA Hard Ceiling Clamping
         if state == SleepState.LUCID_REM_ACTIVE and bands["temp_c"] < limits.max_skin_temp_c:
             u = pid.update(lucidity, arousal, bands["emg_uv"], dt, u_max=1.0)
         else:
@@ -329,7 +299,6 @@ def run_simulation(minutes: float = 45.0, seed: int = 11, make_plot: bool = Fals
         assert isppa <= limits.max_isppa_w_cm2, "FDA I_SPPA ceiling breached!"
         assert mi < limits.max_mi, "FDA MI ceiling breached!"
 
-        # Periodic 2-minute telemetry log
         if t_min - last_log_min >= 2.0:
             last_log_min = t_min
             print(
@@ -368,7 +337,7 @@ def run_simulation(minutes: float = 45.0, seed: int = 11, make_plot: bool = Fals
         axes[0].axhline(0.72, ls="--", color="tab:blue", alpha=0.4, label="L_target")
         axes[0].set_ylabel("Normalized Index")
         axes[0].legend(loc="upper right")
-        axes[0].set_title("OpenChronos-BCI (Rev 11) Closed-Loop TDM Simulation")
+        axes[0].set_title("Chronos Closed-Loop TDM Simulation")
 
         axes[1].plot(hist_t, hist_u, label="LIFU PID Output u(t)", color="tab:purple")
         axes[1].set_ylabel("LIFU Drive [0..1]")
@@ -379,16 +348,18 @@ def run_simulation(minutes: float = 45.0, seed: int = 11, make_plot: bool = Fals
         axes[2].set_xlabel("Session Time (min)")
         axes[2].legend(loc="upper right")
 
+        out_path = Path(__file__).resolve().parent.parent / "docs" / "sim_telemetry.png"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         plt.tight_layout()
-        plt.savefig("sim_telemetry.png", dpi=150)
-        print("Saved telemetry plot to sim_telemetry.png")
+        plt.savefig(out_path, dpi=150)
+        print(f"Saved telemetry plot to {out_path}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="OpenChronos-BCI Closed-Loop Simulation")
+    parser = argparse.ArgumentParser(description="Chronos Closed-Loop Simulation")
     parser.add_argument("--minutes", type=float, default=45.0, help="Simulated session duration in minutes")
     parser.add_argument("--seed", type=int, default=11, help="Random seed")
-    parser.add_argument("--plot", action="store_true", help="Save sim_telemetry.png (requires matplotlib)")
+    parser.add_argument("--plot", action="store_true", help="Save docs/sim_telemetry.png (requires matplotlib)")
     args = parser.parse_args()
     run_simulation(minutes=args.minutes, seed=args.seed, make_plot=args.plot)
 
