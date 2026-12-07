@@ -1,133 +1,93 @@
-# OpenChronos-BCI — Engineering Architecture (Revision 11)
+# Архитектура Chronos
 
-This document specifies the acoustic, electrophysiological, real-time DSP, closed-loop control, and thermal engineering of the **OpenChronos-BCI** headset.
+Здесь собрано техническое описание акустической части, съема ЭЭГ/ЭОГ, временного мультиплексирования (TDM), математики замкнутого контура и теплового модуля.
 
----
+## 1. Акустика и ультразвук (LIFU)
 
-## 1. Acoustics & Transcranial LIFU Hardware
+### Частота и геометрия решетки
+- **Частота 0.5 МГц:** компромисс между затуханием в кости (около 10–15 дБ вместо > 25 дБ на 1 МГц) и размером фокусного пятна (длина волны в ткани ~3.08 мм).
+- **Цель:** поверхностные слои дорсолатеральной префронтальной коры (dlPFC, зоны 9/46 под точками F3 и F4), глубина 12–22 мм от кожи головы.
+- **Решетка:** две конформные матрицы 2x4 (всего 16 элементов, шаг 3.5 мм, апертура ~28x18 мм) из пьезокомпозита 1–3 или PZT-5A. Электронное сканирование ±8 мм вбок и 10–28 мм вглубь, фокусное пятно ~3.5x10 мм.
 
-### 1.1 Frequency & Phased-Array Geometry (0.5 MHz, 16-Channel)
-- **Carrier Frequency ($f_0$):** `500 kHz` (`0.5 MHz`), selected as the optimal trade-off between transcranial transmission efficiency (skull attenuation $\approx 10\text{--}15\text{ dB}$ at `0.5 MHz` vs. `> 25 dB` at `1.0 MHz`) and spatial focal resolution ($\lambda_{\text{brain}} \approx 3.08\text{ mm}$ at $c = 1540\text{ m/s}$).
-- **Target Anatomy:** Superficial **dorsolateral prefrontal cortex (dlPFC)** — bilateral or dominant-hemisphere Brodmann Areas 9/46, located beneath **F3 / F4** (10–20 system), at cortical depth `12–22 mm` from the outer scalp.
-- **Array Topology:** Two conformal `2x4` (or `16`-element annular-sectored) PZT-5A / 1–3 piezocomposite arrays (`element pitch = 3.5 mm`, total aperture `~28 mm x 18 mm`) positioned over F3 and F4.
-  - Electronic steering range: `±8 mm` lateral, `10–28 mm` axial depth.
-  - `-6 dB` focal zone: `~3.5 mm` lateral × `~10 mm` axial, confining acoustic energy to superficial dlPFC gray matter while sparing deep subcortical nuclei.
+### Калибровка черепа без МРТ
+Чтобы не требовать от каждого пользователя предварительное МРТ/КТ, перед сном (в фазе Wake) шлем делает автоматическую калибровку:
+1. **Эхо-локация толщины кости (A-mode):** каждый элемент посылает слабый тестовый импульс (`MI < 0.05`) и ловит отражения от внешней ($t_1$) и внутренней ($t_2$) пластинок лобной кости:
+   $$d_{\text{skull}, i} = \frac{c_{\text{bone}} \cdot (t_{2,i} - t_{1,i})}{2}, \quad c_{\text{bone}} \approx 2850\text{ м/с}$$
+2. **Поправка амплитуды и фазы:** зная толщину $d_{\text{skull}, i}$ и среднее затухание в лобной кости ($\alpha_{\text{bone}} \approx 1.3\text{ Нп/см}$ на 0.5 МГц), софт подкручивает амплитуду каждого канала (в пределах безопасного потолка) и фазовую задержку, компенсируя разницу скоростей звука в кости и мозге:
+   $$\Delta \phi_i = 2\pi f_0 \left( \frac{r_i - r_0}{c_{\text{brain}}} + d_{\text{skull}, i} \left( \frac{1}{c_{\text{bone}}} - \frac{1}{c_{\text{brain}}} \right) \right)$$
 
-### 1.2 MRI-Free Skull Attenuation & Phase Compensation
-Because consumer/research headsets cannot require a prior structural MRI/CT scan for every user, OpenChronos-BCI uses a **two-stage MRI-free calibration** before each sleep session (`Wake` phase):
-1. **A-Mode Pulse-Echo Skull Thickness Estimation:**
-   Each transducer element emits a ultra-low-energy diagnostic ping (`MI < 0.05`, `2 cycles` at `0.5 MHz` + wideband `2.0 MHz` harmonic check) and records backscattered reflections from the outer table ($t_1$) and inner table ($t_2$) of the frontal bone:
-   $$d_{\text{skull}, i} = \frac{c_{\text{bone}} \cdot (t_{2,i} - t_{1,i})}{2}, \quad c_{\text{bone}} \approx 2850\text{ m/s}$$
-2. **Population-Averaged Acoustic Model + Phase Conjugation:**
-   - Using $d_{\text{skull}, i}$ and empirical frontal-bone attenuation ($\alpha_{\text{bone}} \approx 1.3\text{ Np/cm}$ at `0.5 MHz`), per-element driving amplitude $A_i$ is scaled by $\exp(+\alpha_{\text{bone}} d_{\text{skull}, i})$ (capped by element voltage limits) to normalize intracranial pressure.
-   - Phase delay $\Delta \phi_i$ compensates for both geometric path-length to the F3/F4 focal target and the phase shift caused by bone vs. soft-tissue speed mismatch:
-     $$\Delta \phi_i = 2\pi f_0 \left( \frac{r_i - r_0}{c_{\text{brain}}} + d_{\text{skull}, i} \left( \frac{1}{c_{\text{bone}}} - \frac{1}{c_{\text{brain}}} \right) \right)$$
+### Сухой акустический контакт
+Обычный гель для УЗИ высыхает за пару часов и пачкает постель. Вместо него используются сменные прокладки из сшитого гидрогеля / мягкого силикона (`Shore 00-20`, импеданс $Z \approx 1.48\text{ MRayl}$, толщина 2 мм) с подпружиненным прижимом 1.5–2.5 Н. Перед каждой пачкой импульсов идет короткий 1-периодный тест эха: если пользователь лег на бок и датчик отошел от кожи, стимуляция на этом полушарии отключается.
 
-### 1.3 Dry-Coupling Acoustic Interface (Sleep Ergonomics)
-Traditional ultrasound gel dries out within 1–2 hours and ruins sleep ergonomics. OpenChronos-BCI uses:
-- **Replaceable Cross-Linked Hydrogel / Silicone Elastomer Couplant Pads** (`Shore 00-20`, acoustic impedance $Z \approx 1.48\text{ MRayl}$, thickness `2.0 mm`) seated inside a compliant spring-loaded transducer bezel (`1.5–2.5 N` constant contact force).
-- **Acoustic Contact Check:** Before every LIFU burst, a `1-cycle` low-voltage impedance/echo check verifies pad-to-skin coupling; if an air gap is detected (user rolled onto side), stimulation on that hemisphere is inhibited.
+## 2. Съем ЭЭГ, ЭОГ и ЭМГ
 
----
+- **ЭЭГ:** 64 сухих активных электрода на пружинках (по схеме 10-10 с уплотнением в лобной зоне: Fp1, Fp2, AF3, AF4, F3, F4 и т.д.). В каждый электрод встроен буфер с высоким входным сопротивлением (> 1 ГОм, шум < 0.8 мкВ), чтобы не ловить наводки от движения проводов.
+- **ЭОГ:** 4 канала вокруг глаз (HEOG-L/R, VEOG-U/L) для детекции быстрых движений глаз (БДГ, саккады 0.5–5 Гц > 50 мкВ).
+- **ЭМГ:** 2 канала на подбородке / за ушами (20–250 Гц) для подтверждения мышечной атонии (`EMG_RMS < 4 мкВ`), чтобы точно отличать REM-сон от бодрствования.
+- **АЦП:** 8 микросхем ADS1299 (24 бита, синхронная выборка 1000 Гц), тактируемых от одного FPGA.
 
-## 2. Biopotential Sensing: 64-ch Dry Active EEG + EOG
+## 3. Временное мультиплексирование (TDM) и фильтрация
 
-- **EEG Array:** `64` spring-loaded gold-plated / Ag-AgCl polymer-tip **dry active electrodes** following a modified `10-10` layout with dense frontal/prefrontal coverage (`Fp1, Fp2, AF3, AF4, F3, F4, F5, F6, FC3, FC4, Cz, Pz, O1, O2`, etc.). Each electrode integrates a local unity-gain JFET/CMOS buffer (`Z_in > 1 GΩ`, input-referred noise `< 0.8 µV_rms` `0.5–100 Hz`) to eliminate cable motion artifacts.
-- **EOG Channels:** `4` bipolar/referenced EOG channels (`HEOG-L, HEOG-R, VEOG-U, VEOG-L`) around the orbital rim to detect **rapid eye movements (REMs)** (`0.5–5 Hz` conjugate saccades `> 50 µV`).
-- **Submental EMG (Optional / Chin Strap or Mastoid Proxy):** `2` channels (`EMG1, EMG2`, `20–250 Hz` RMS) to confirm **REM muscle atonia** (`EMG_RMS < 4 µV`) and distinguish true REM from wakeful eye movements.
-- **ADC Front-End:** `8x ADS1299` (24-bit simultaneous-sampling sigma-delta ADCs, `fs = 1000 Hz`, PGA gain `24x`) synchronized via a shared master clock on the FPGA.
-
----
-
-## 3. Time-Division Multiplexing (TDM) & Real-Time DSP
-
-### 3.1 TDM Timing Diagram (`200 ms` Frame = `5 Hz` Control Rate)
-To guarantee **zero electromagnetic, ground-bounce, or acoustic crosstalk** between the `±40 V` LIFU pulser and `µV`-level EEG front-end, sensing and stimulation are strictly orthogonal in time:
+Чтобы импульсы ±40 В с пьезоэлементов не забивали микровольтовый сигнал ЭЭГ, съем и стимуляция жестко разнесены по времени внутри кадра 200 мс (частота управления 5 Гц):
 
 ```text
-|<---------------------------------- 200 ms TDM Frame (5 Hz) ---------------------------------->|
-|                                                                                               |
-| 0 ms                 140 ms  145 ms                 185 ms  200 ms                            |
-| |==== EEG/EOG ACQ ====| GUARD |==== LIFU BURST ====| DECAY |                                  |
-| |   140 samples @1kHz |  5 ms | 40 ms @ 1kHz PRF   | 15 ms |                                  |
-| |  LIFU HV Rail: OFF  | BLANK |  50% Duty (20 ms   | BLANK |                                  |
-| |  AFE Switches: ON   |  ADC  |  active acoustic)  |  ADC  |                                  |
+|<------------------------------- 200 мс цикл TDM (5 Гц) ------------------------------->|
+| 0 мс                140 мс  145 мс                 185 мс  200 мс                      |
+| |==== ЗАПИСЬ ЭЭГ ====| ПАУЗА |==== ИМПУЛЬС LIFU ====| ЗАТУХ |                          |
+| |  140 отсчетов 1кГц |  5 мс |  40 мс (PRF 1 кГц)   | 15 мс |                          |
+| |  Питание HV: ВЫКЛ  | ГЛУШ. |  Заполнение 50%      | ГЛУШ. |                          |
 ```
 
-1. **Window A (`0–140 ms`, `140 ms`):** `LIFU HV` rail is physically isolated via MOSFET series switches. `ADS1299` records `140` clean samples/channel at `1000 Hz`.
-2. **Window B (`140–145 ms`, `5 ms`):** **Refractory Guard & Analog Blanking.** AFE input switches clamp to reference (`V_REF`), protecting input buffers from HV switching transients; DSP flushes the current frame buffer.
-3. **Window C (`145–185 ms`, `40 ms`):** **LIFU Burst.** Pulsed `0.5 MHz` ultrasound (`PRF = 1000 Hz`, `50%` duty cycle = `500 µs` ON / `500 µs` OFF, modulated by PID amplitude/duty scaler `u(t) ∈ [0, 1]`).
-4. **Window D (`185–200 ms`, `15 ms`):** **Acoustic Reverberation & Electrode Settling.** Cranial reverberation decays (`> 60 dB` within `3–5 ms`), and AFE RC-coupled bias networks settle before Window A resumes.
+1. **0–140 мс:** высоковольтное питание LIFU физически отсечено ключами, АЦП снимает 140 чистых отсчетов на канал.
+2. **140–145 мс:** входы усилителей ЭЭГ закорачиваются на опорное напряжение, чтобы пережить переключение ключей.
+3. **145–185 мс:** пачка ультразвука 0.5 МГц (`PRF = 1 кГц`, заполнение 50%, мощность задает ПИД-регулятор).
+4. **185–200 мс:** эхо в черепе затухает (> 60 дБ за 3–5 мс), смещение на электродах устаканивается перед следующим окном.
 
-### 3.2 Real-Time DSP Pipeline
-Because Window A provides `140 ms` contiguous segments at `5 Hz`, spectral estimation uses a **zero-padded / sliding ring buffer** (`1.0 s` = `5` recent clean frames stitched with Hermite/linear interpolation across the `60 ms` blanked gaps, valid for `<= 45 Hz` bands when gap-aware Lomb-Scargle or AR-interpolated Welch PSD is applied):
-1. **Notch & Bandpass:** `50/60 Hz` IIR notch + `0.5–48 Hz` 4th-order Butterworth bandpass (zero-phase SOS).
-2. **Artifact Rejection:**
-   - **EOG Saccade Regression:** Adaptive RLS filter removes `HEOG/VEOG` projection from frontal EEG (`Fp1, Fp2, F3, F4`).
-   - **EMG Suppression:** High-frequency (`70–150 Hz`) power monitor flags muscle bursts; frames with `EMG_RMS > 12 µV` freeze PID integration (anti-windup).
-3. **Band Power Extraction (`µV²/Hz`):**
-   - **Delta ($\delta$):** `0.5–4.0 Hz` (deep sleep / N3 marker)
-   - **Theta ($\theta$):** `4.0–8.0 Hz` (REM background & memory replay)
-   - **Alpha/Beta ($\alpha/\beta$):** `8.0–30.0 Hz` (cortical arousal / awakening risk)
-   - **Gamma ($\gamma$):** `36.0–44.0 Hz` (metacognitive / lucid REM marker in dlPFC)
+### Обработка сигнала
+Окна по 140 мс склеиваются в скользящий буфер 1.0 с с интерполяцией 60-мс пауз:
+- режекторный фильтр 50/60 Гц + полосовой 0.5–48 Гц;
+- вычитание артефактов моргания/саккад (адаптивный RLS по каналам ЭОГ);
+- заморозка интегральной части ПИД при резких мышечных помехах (`EMG > 12 мкВ`);
+- подсчет мощности ритмов: Дельта (0.5–4 Гц), Тета (4–8 Гц), Альфа/Бета (8–30 Гц — риск пробуждения) и Гамма (36–44 Гц — маркер осознанности в dlPFC).
 
----
+## 4. Замкнутый контур: автомат состояний и ПИД
 
-## 4. Closed-Loop Mathematics: State Machine & Adaptive PID
-
-### 4.1 Finite State Machine (FSM)
+### Автомат состояний
 ```text
-[Wake] ──(Sleep Onset: Theta/Alpha > 1.2, EMG drop)──> [N1/N2]
-  ▲                                                      │
-  │                                  (REM Detect: EOG Saccades + Atonia + Theta)
-  │                                                      ▼
-[Decompression_Wake] <──(End of Cycle / Arousal)── [REM_Baseline]
-  ▲                                                      │
-  │                                  (Stable REM >= 90s, Delta low)
-  │                                                      ▼
-  └──(Max Session / Wake Trigger)── [Recovery_Cooling] <─┴─> [Lucid_REM_Active]
-                                    (Peltier ON: -1.5°C)     (LIFU PID ON, Peltier OFF)
+[Wake] --> [N1/N2] --> [REM_Baseline] <--> [Lucid_REM_Active]
+                             ^                    |
+                             |                    v
+                   [Decompression_Wake] <-- [Recovery_Cooling]
 ```
 
-- **`Wake`:** Calibration (skull echo + dry electrode impedance). LIFU & Cooling OFF.
-- **`N1/N2`:** Passive monitoring. If **N3** (`Delta > 55%` total power for `> 120 s`) is entered, system may trigger `Recovery_Cooling` for glymphatic/metabolic support.
-- **`REM_Baseline`:** Confirmed REM (`EMG < 4 µV`, `EOG_saccades >= 2/min`, `Theta/Delta > 1.1`). Waits `90 s` for REM stabilization before enabling LIFU.
-- **`Lucid_REM_Active`:** Closed-loop LIFU stimulation active. **Cooling strictly OFF.**
-- **`Recovery_Cooling`:** Triggered after a `10–15 min` lucid block, upon lucidity fatigue, or during N3. LIFU OFF; Peltier + liquid loop cools scalp/cortex by `1.0–1.5°C`.
-- **`Decompression_Wake`:** Gradual LIFU ramp-down, cooling ramp-back to `36.5°C` neutral, gentle auditory/vibrotactile wake cue if scheduled.
+- `Wake` — калибровка толщины черепа и импеданса электродов.
+- `N1/N2` — пассивный мониторинг засыпания. При уходе в глубокий сон N3 (`Delta > 55%`) может включаться охлаждение для восстановления.
+- `REM_Baseline` — подтвержденный REM-сон (атония + БДГ + тета). Ждем 90 секунд стабилизации перед включением стимуляции.
+- `Lucid_REM_Active` — работает ПИД-контур LIFU. Охлаждение строго выключено.
+- `Recovery_Cooling` — включается после 10 минут активного осознанного блока, при усталости или в N3. Ультразвук выключен, работает охлаждение (-1…-1.5 °C).
+- `Decompression_Wake` — плавное снятие стимуляции и возврат температуры к 36.5 °C перед пробуждением.
 
-### 4.2 Adaptive PID Control Law
-Let the **Lucidity Index** $L(t)$ and **Arousal Risk** $A(t)$ be normalized metrics derived from frontal dlPFC channels (`F3, F4`):
+### Адаптивный ПИД-регулятор
+Индекс осознанности $L(t)$ и риск пробуждения $A(t)$ считаются по лобным каналам (F3, F4):
 $$L(t) = w_\gamma \cdot \frac{P_\gamma(t)}{P_{\text{ref},\gamma}} + w_{\theta/\delta} \cdot \tanh\left(\frac{P_\theta(t)}{P_\delta(t) + \epsilon}\right), \quad A(t) = \frac{P_{\alpha+\beta}(t)}{P_{\text{ref},\alpha+\beta}}$$
 
-The controller seeks to hold $L(t)$ at setpoint $L_{\text{target}}$ (e.g. `0.72` normalized units) inside the narrow window between **loss of lucidity** ($L < 0.45$) and **awakening** ($A > A_{\text{crit}}$).
-
-Error signal with arousal penalty:
+Ошибка управления со штрафом за приближение к пробуждению:
 $$e(t) = \big(L_{\text{target}} - L(t)\big) - \lambda_{\text{arousal}} \cdot \max\big(0, A(t) - A_{\text{safe}}\big)$$
 
-Adaptive PID output $u(t) \in [0, 1]$ (scales LIFU burst duty/pressure):
+Выход регулятора $u(t) \in [0, 1]$:
 $$u(t) = \text{clamp}\!\left( K_p(t)\,e(t) + K_i(t)\int_0^t e(\tau)\,d\tau + K_d(t)\frac{de(t)}{dt},\; 0,\; u_{\max} \right)$$
 
-- **Gain Scheduling & Anti-Windup:**
-  - If $A(t) > A_{\text{safe}}$, $K_p$ for negative error (damping) doubles (`2x`) and $K_i$ freezes to prevent overshoot into `Wake`.
-  - $u_{\max}$ is dynamically capped by the **sliding-window FDA thermal/acoustic budget** (`I_SPTA <= 720 mW/cm²`).
+Если $A(t)$ начинает расти выше безопасного порога, коэффициент демпфирования $K_p$ удваивается, интегратор замораживается (anti-windup), а $u_{\max}$ ограничивается текущим тепловым бюджетом FDA.
 
----
+## 5. Тепловой контур
 
-## 5. Thermal Loop: Piezo Heat Rejection & Phase-Gated Cooling
+- **Отвод тепла от пьезоэлементов:** при итоговом заполнении 10% (50% внутри 20% окна TDM) 16 элементов рассеивают около 1.8 Вт. Тепло уходит через медно-графеновую подложку в парафиновый теплоаккумулятор (PCM-38) и отводится от головы.
+- **Охлаждение коры (только в `Recovery_Cooling`):** два элемента Пельтье на затылочной дуге гоняют охлажденную смесь пропиленгликоля с водой по мягким силиконовым микроканалам в лобной зоне (тихий насос < 18 дБА). Температура снижается с 36.5 °C до ~35.0 °C на 4–10 минут, затем плавно возвращается к норме перед новым циклом `Lucid_REM_Active`.
 
-1. **Piezo Self-Heating Rejection:**
-   At `50%` burst duty inside a `20%` TDM frame duty (`10%` net duty), `16` PZT elements dissipate `~1.8 W` total. A copper-graphene heat spreader bonded to the transducer backing layer routes heat into a passive phase-change wax (`PCM-38`, melting point `38°C`) and micro-heatpipe away from the scalp.
-2. **Craniocerebral Cooling (`Recovery_Cooling` ONLY):**
-   - **Actuator:** Dual miniature Bismuth Telluride (`Bi2Te3`) Peltier modules mounted externally on the rear occipital/parietal frame, coupled via a silent, brushless micro-peristaltic pump (`< 18 dBA`) circulating biocompatible propylene-glycol/water through soft silicone micro-channels over the frontal/temporal pads.
-   - **Thermal Target:** Reduces local scalp/outer-cortex temperature by `1.0–1.5°C` (`36.5°C → 35.0°C`) during `Recovery_Cooling` (`5–10 min`), then ramps back to `36.5°C` before the next `Lucid_REM_Active` window so synaptic transmission speed is never impaired during active cognition.
+## 6. Критичные узлы для реального железа
 
----
-
-## 6. Critical Hardware "Blind Spots" Addressed in Rev 11
-
-1. **Independent Hardware Watchdog MCU:** Software/OS hangs cannot be allowed to leave LIFU energized. A dedicated `STM32G0` + analog `555/monostable` requires a `100 Hz` heartbeat from the DSP and physically opens the `HV_EN` relay if missed for `> 25 ms`.
-2. **Continuous Dry-Electrode Impedance Monitoring:** During sleep, head movement shifts dry contacts. A sub-threshold `31.25 Hz`, `10 nA` AC test current measures electrode impedance in real time (`Z < 250 kΩ` valid); degraded channels are dynamically dropped from the spatial average.
-3. **Acoustic Contact Loss Detection:** Dry hydrogel pads can lift during side-sleeping. A pre-burst `1-cycle` pulse-echo check detects air-gap reflection (`R > 0.9`) and inhibits that hemisphere's LIFU burst.
-4. **Epileptiform Spike & Micro-Arousal Guard:** Real-time line-length / Teager-Kaiser energy operator (TKEO) monitors for high-amplitude spikes (`> 150 µV`, `> 3 Hz` rhythmic) or alpha-burst micro-arousals, immediately dropping `u(t) -> 0` and locking out LIFU for `120 s`.
-5. **Acoustic-Silent Mechanical Design:** Sub-`18 dBA` pump isolation and zero-clicking solid-state HV switching (`MOSFET` instead of mechanical relays inside the TDM loop) so the sleeper is never woken by hardware noise.
+1. **Независимый аппаратный Watchdog:** отдельный STM32G0 + аналоговый одновибратор ждут heartbeat 100 Гц от основного контроллера. Если софт завис и импульсы пропали дольше чем на 25 мс, ключ `HV_EN` физически обесточивает ультразвук за < 1 мс.
+2. **Контроль импеданса электродов во сне:** слабый тестовый сигнал 31.25 Гц (10 нА) проверяет контакт каждого сухого электрода (`Z < 250 кОм`). Если электрод отошел, канал выкидывается из расчета.
+3. **Проверка контакта с кожей (эхо-тест):** 1-периодный тест перед каждой пачкой LIFU ловит воздушный зазор при повороте головы и блокирует излучение.
+4. **Детектор судорожной активности и микропробуждений:** при резких спайках (> 150 мкВ, > 3 Гц) или всплеске альфа/ЭМГ стимуляция мгновенно обнуляется с блокировкой.
+5. **Бесшумная коммутация:** никаких механических реле в TDM-цикле (только MOSFET) и виброизоляция насоса, чтобы не будить спящего щелчками.
