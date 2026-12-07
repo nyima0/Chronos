@@ -1,0 +1,4 @@
+# OpenChronos-BCI Simulation Dependencies
+numpy>=1.24.0
+# Optional: install matplotlib if you want to export telemetry plots (--plot)
+# matplotlib>=3.7.0
